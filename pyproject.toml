@@ -69,3 +69,6 @@ python_version = "3.9"
 
 [tool.ruff.lint.flake8-pytest-style]
 fixture-parentheses = true
+
+[project.scripts]
+tests = "pytest:main"

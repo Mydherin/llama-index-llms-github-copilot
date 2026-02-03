@@ -5,6 +5,7 @@ Tests all major functionality: sync, async, streaming, chat, completion.
 """
 
 import asyncio
+import pytest
 from llama_index.llms.github_copilot import GithubCopilot
 from llama_index.core.llms import ChatMessage, MessageRole
 
@@ -37,13 +38,26 @@ def test_sync_stream_complete():
     print("=== Test: Sync Stream Complete ===")
     llm = GithubCopilot(model="gpt-4", temperature=0.1)
     chunks = []
-    for chunk in llm.stream_complete("Count from 1 to 3"):
-        chunks.append(chunk.delta)
+    deltas = []
+    accumulated_text = ""
     
-    full_text = "".join(chunks)
-    assert len(full_text) > 0
-    print(f"✓ Streamed {len(chunks)} chunks")
+    for chunk in llm.stream_complete("Count from 1 to 3"):
+        chunks.append(chunk)
+        deltas.append(chunk.delta)
+        accumulated_text += chunk.delta
+        assert chunk.text == accumulated_text, "Chunk text should be accumulated content"
+    
+    full_text = "".join(deltas)
+    assert len(full_text) > 0, "Stream should produce content"
+    assert len(chunks) > 1, f"Stream should produce multiple chunks, got {len(chunks)}"
+    assert all(isinstance(chunk.delta, str) for chunk in chunks), "All deltas should be strings"
+    
+    non_empty_deltas = [d for d in deltas if d]
+    assert len(non_empty_deltas) > 1, f"Should have multiple non-empty deltas, got {len(non_empty_deltas)}"
+    
+    print(f"✓ Streamed {len(chunks)} chunks ({len(non_empty_deltas)} non-empty)")
     print(f"✓ Response: {full_text[:50]}...")
+    print(f"  First 3 deltas: {deltas[:3]}")
     print()
 
 
@@ -55,16 +69,30 @@ def test_sync_stream_chat():
         ChatMessage(role=MessageRole.USER, content="Say 'Stream test!'")
     ]
     chunks = []
-    for chunk in llm.stream_chat(messages):
-        chunks.append(chunk.delta)
+    deltas = []
+    accumulated_text = ""
     
-    full_text = "".join(chunks)
-    assert len(full_text) > 0
-    print(f"✓ Streamed {len(chunks)} chunks")
+    for chunk in llm.stream_chat(messages):
+        chunks.append(chunk)
+        deltas.append(chunk.delta)
+        accumulated_text += chunk.delta
+        assert chunk.message.content == accumulated_text, "Message content should be accumulated"
+        assert chunk.message.role == MessageRole.ASSISTANT, "Role should be assistant"
+    
+    full_text = "".join(deltas)
+    assert len(full_text) > 0, "Stream should produce content"
+    assert len(chunks) > 1, f"Stream should produce multiple chunks, got {len(chunks)}"
+    
+    non_empty_deltas = [d for d in deltas if d]
+    assert len(non_empty_deltas) > 1, f"Should have multiple non-empty deltas, got {len(non_empty_deltas)}"
+    
+    print(f"✓ Streamed {len(chunks)} chunks ({len(non_empty_deltas)} non-empty)")
     print(f"✓ Response: {full_text[:50]}...")
+    print(f"  First 3 deltas: {deltas[:3]}")
     print()
 
 
+@pytest.mark.asyncio
 async def test_async_complete():
     """Test asynchronous completion."""
     print("=== Test: Async Complete ===")
@@ -75,6 +103,7 @@ async def test_async_complete():
     print()
 
 
+@pytest.mark.asyncio
 async def test_async_chat():
     """Test asynchronous chat."""
     print("=== Test: Async Chat ===")
@@ -88,21 +117,41 @@ async def test_async_chat():
     print()
 
 
+@pytest.mark.asyncio
 async def test_async_stream_complete():
     """Test asynchronous streaming completion."""
     print("=== Test: Async Stream Complete ===")
     llm = GithubCopilot(model="gpt-4", temperature=0.1)
     chunks = []
-    async for chunk in await llm.astream_complete("Count from 1 to 3"):
-        chunks.append(chunk.delta)
+    deltas = []
+    accumulated_text = ""
     
-    full_text = "".join(chunks)
-    assert len(full_text) > 0
-    print(f"✓ Streamed {len(chunks)} chunks")
+    stream = await llm.astream_complete("Count from 1 to 3")
+    try:
+        async for chunk in stream:
+            chunks.append(chunk)
+            deltas.append(chunk.delta)
+            accumulated_text += chunk.delta
+            assert chunk.text == accumulated_text, "Chunk text should be accumulated content"
+    finally:
+        if hasattr(stream, 'aclose'):
+            await stream.aclose()
+    
+    full_text = "".join(deltas)
+    assert len(full_text) > 0, "Stream should produce content"
+    assert len(chunks) > 1, f"Stream should produce multiple chunks, got {len(chunks)}"
+    assert all(isinstance(chunk.delta, str) for chunk in chunks), "All deltas should be strings"
+    
+    non_empty_deltas = [d for d in deltas if d]
+    assert len(non_empty_deltas) > 1, f"Should have multiple non-empty deltas, got {len(non_empty_deltas)}"
+    
+    print(f"✓ Streamed {len(chunks)} chunks ({len(non_empty_deltas)} non-empty)")
     print(f"✓ Response: {full_text[:50]}...")
+    print(f"  First 3 deltas: {deltas[:3]}")
     print()
 
 
+@pytest.mark.asyncio
 async def test_async_stream_chat():
     """Test asynchronous streaming chat."""
     print("=== Test: Async Stream Chat ===")
@@ -111,16 +160,35 @@ async def test_async_stream_chat():
         ChatMessage(role=MessageRole.USER, content="Say 'Async stream test!'")
     ]
     chunks = []
-    async for chunk in await llm.astream_chat(messages):
-        chunks.append(chunk.delta)
+    deltas = []
+    accumulated_text = ""
     
-    full_text = "".join(chunks)
-    assert len(full_text) > 0
-    print(f"✓ Streamed {len(chunks)} chunks")
+    stream = await llm.astream_chat(messages)
+    try:
+        async for chunk in stream:
+            chunks.append(chunk)
+            deltas.append(chunk.delta)
+            accumulated_text += chunk.delta
+            assert chunk.message.content == accumulated_text, "Message content should be accumulated"
+            assert chunk.message.role == MessageRole.ASSISTANT, "Role should be assistant"
+    finally:
+        if hasattr(stream, 'aclose'):
+            await stream.aclose()
+    
+    full_text = "".join(deltas)
+    assert len(full_text) > 0, "Stream should produce content"
+    assert len(chunks) > 1, f"Stream should produce multiple chunks, got {len(chunks)}"
+    
+    non_empty_deltas = [d for d in deltas if d]
+    assert len(non_empty_deltas) > 1, f"Should have multiple non-empty deltas, got {len(non_empty_deltas)}"
+    
+    print(f"✓ Streamed {len(chunks)} chunks ({len(non_empty_deltas)} non-empty)")
     print(f"✓ Response: {full_text[:50]}...")
+    print(f"  First 3 deltas: {deltas[:3]}")
     print()
 
 
+@pytest.mark.asyncio
 async def test_parallel_requests():
     """Test parallel async requests."""
     print("=== Test: Parallel Requests ===")

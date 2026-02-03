@@ -119,13 +119,41 @@ def to_copilot_message_dicts(messages: Sequence[ChatMessage]) -> List[Dict[str, 
             role_str = "user"
 
         # Handle different content types
-        if isinstance(message.content, str):
+        # Check for multi-modal content (multiple blocks or non-text blocks)
+        if hasattr(message, "blocks") and message.blocks:
+            # Only use structured blocks format if:
+            # 1. There are multiple blocks, OR
+            # 2. There's a single block that's not a TextBlock
+            if len(message.blocks) > 1 or not all(isinstance(block, TextBlock) for block in message.blocks):
+                content_parts = []
+                for block in message.blocks:
+                    if isinstance(block, TextBlock):
+                        content_parts.append({"type": "text", "text": block.text})
+                    elif isinstance(block, ImageBlock):
+                        content_parts.append(
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": block.url or block.path},
+                            }
+                        )
+                    elif isinstance(block, dict):
+                        content_parts.append(block)
+                message_dict = {
+                    "role": role_str,
+                    "content": content_parts,
+                }
+            else:
+                # Single TextBlock - use simple string content
+                message_dict = {
+                    "role": role_str,
+                    "content": message.content,
+                }
+        elif isinstance(message.content, str):
             message_dict = {
                 "role": role_str,
                 "content": message.content,
             }
         elif isinstance(message.content, list):
-            # Handle multi-modal content (text, images, etc.)
             content_parts = []
             for block in message.content:
                 if isinstance(block, TextBlock):

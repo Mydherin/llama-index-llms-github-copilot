@@ -209,7 +209,7 @@ class GithubCopilot(FunctionCallingLLM):
         if not self._auth.is_authenticated:
             raise AuthenticationError(
                 "No authentication tokens found. "
-                "Run 'python -m llama_index.llms.github_copilot setup' first."
+                "Run 'python setup_copilot_auth.py setup' first."
             )
 
     @classmethod
@@ -541,11 +541,16 @@ class GithubCopilot(FunctionCallingLLM):
                             )
 
                         text = ""
+                        done = False
                         async for line in response.aiter_lines():
+                            if done:
+                                continue
+                                
                             if line.startswith("data: "):
                                 data_str = line[6:]
                                 if data_str == "[DONE]":
-                                    return
+                                    done = True
+                                    continue
 
                                 data = json.loads(data_str)
 
@@ -572,7 +577,6 @@ class GithubCopilot(FunctionCallingLLM):
                                             raw=data,
                                         )
 
-                        # If we get here, streaming finished successfully
                         return
 
         return gen()

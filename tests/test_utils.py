@@ -56,7 +56,7 @@ class TestUtils:
         messages = [
             ChatMessage(
                 role=MessageRole.USER,
-                content=[
+                blocks=[
                     TextBlock(text="What is this?"),
                     ImageBlock(url="https://example.com/image.png"),
                 ],

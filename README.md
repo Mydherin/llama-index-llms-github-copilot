@@ -1,208 +1,209 @@
 # LlamaIndex LLMs Integration: GitHub Copilot
 
-LlamaIndex integration for GitHub Copilot on **GitHub Enterprise (GHE)**. Uses OAuth Device Flow for authentication and provides seamless integration with LlamaIndex workflows.
+LlamaIndex integration for GitHub Copilot LLM on GitHub Enterprise.
 
 ## Installation
 
+### Global Installation
+
 ```bash
+# Using pip (system-wide)
 pip install llama-index-llms-github-copilot
+
+# Using uv (global tool installation)
+uv tool install llama-index-llms-github-copilot
 ```
 
-## Quick Start
+### Local Development Installation
 
-### 1. Authentication Setup
-
-First, authenticate with GitHub Copilot using OAuth Device Flow:
+To use this package from a local path in your project:
 
 ```bash
-python -m llama_index.llms.github_copilot setup
+# From your target project directory
+uv add --editable ../path/to/llama-index-llms-github-copilot
 ```
 
-This will:
-1. Display a device code and URL
-2. Wait for you to authorize the application
-3. Save the tokens locally
+This will add to your `pyproject.toml`:
 
-### 2. Basic Usage
-
-```python
-from llama_index.llms.github_copilot import GithubCopilot
-
-# Initialize the LLM
-llm = GithubCopilot(model="gpt-4", temperature=0.7)
-
-# Simple completion
-response = llm.complete("Explain Python in one sentence")
-print(response.text)
-
-# Chat interface
-from llama_index.core.llms import ChatMessage
-
-messages = [
-    ChatMessage(role="system", content="You are a helpful assistant."),
-    ChatMessage(role="user", content="What is LlamaIndex?"),
+```toml
+[project]
+dependencies = [
+    "llama-index-llms-github-copilot",
 ]
-response = llm.chat(messages)
-print(response.message.content)
+
+[tool.uv.sources]
+llama-index-llms-github-copilot = { path = "../path/to/llama-index-llms-github-copilot", editable = true }
 ```
 
-### 3. Streaming
+## Authentication Setup
 
-```python
-# Stream completions
-for chunk in llm.stream_complete("Write a haiku about coding"):
-    print(chunk.delta, end="", flush=True)
+Before using the library, you need to authenticate with GitHub Copilot:
 
-# Stream chat
-messages = [ChatMessage(role="user", content="Count from 1 to 5")]
-for chunk in llm.stream_chat(messages):
-    print(chunk.delta, end="", flush=True)
+```bash
+# Run authentication setup (generates .copilot_token_cache.json)
+python setup_copilot_auth.py
+
+# Check authentication status
+python setup_copilot_auth.py status
+
+# Clear saved tokens
+python setup_copilot_auth.py clear
 ```
 
-### 4. Async Support
-
-```python
-import asyncio
-
-async def main():
-    llm = GithubCopilot(model="gpt-4")
-    
-    # Async completion
-    response = await llm.acomplete("What is AI?")
-    print(response.text)
-    
-    # Async streaming
-    async for chunk in await llm.astream_complete("Explain async programming"):
-        print(chunk.delta, end="", flush=True)
-
-asyncio.run(main())
-```
-
-## Configuration
+The script will guide you through the OAuth2 device flow:
+1. It will display a user code
+2. Open the verification URL in your browser
+3. Enter the code and authorize the application
+4. Tokens will be saved to `.copilot_token_cache.json`
 
 ### Environment Variables
 
-```bash
-# Required: GitHub Enterprise URL (default: https://caixabank.ghe.com)
-export GITHUB_ENTERPRISE_URL=https://your-company.ghe.com
+- `GITHUB_ENTERPRISE_URL`: Your GitHub Enterprise URL (default: `https://caixabank.ghe.com`)
+- `GITHUB_COPILOT_TOKEN`: OAuth token (if you already have one)
 
-# Optional: OAuth token (if not using interactive setup)
-export GITHUB_COPILOT_TOKEN=gho_xxxxxxxxxxxx
-```
+## Usage
 
-### Custom Configuration
+### Basic Example
 
 ```python
 from llama_index.llms.github_copilot import GithubCopilot
 
 llm = GithubCopilot(
     model="gpt-4",
-    temperature=0.7,
-    max_tokens=1000,
+    temperature=0.1,
+)
+
+response = llm.complete("Explain quantum computing in simple terms")
+print(response)
+```
+
+### Chat Example
+
+```python
+from llama_index.core.llms import ChatMessage
+from llama_index.llms.github_copilot import GithubCopilot
+
+llm = GithubCopilot(model="gpt-4")
+
+messages = [
+    ChatMessage(role="system", content="You are a helpful assistant."),
+    ChatMessage(role="user", content="What is the capital of France?"),
+]
+
+response = llm.chat(messages)
+print(response.message.content)
+```
+
+### Streaming Example
+
+```python
+from llama_index.llms.github_copilot import GithubCopilot
+
+llm = GithubCopilot(model="gpt-4")
+
+response = llm.stream_complete("Write a short poem about Python programming")
+for chunk in response:
+    print(chunk.delta, end="", flush=True)
+```
+
+### Async Example
+
+```python
+import asyncio
+from llama_index.llms.github_copilot import GithubCopilot
+
+async def main():
+    llm = GithubCopilot(model="gpt-4")
+    response = await llm.acomplete("What is machine learning?")
+    print(response)
+
+asyncio.run(main())
+```
+
+## List Available Models
+
+To see all available models in your GitHub Copilot instance:
+
+```bash
+python list_copilot_models.py
+```
+
+This will display all available models with their capabilities, context limits, and features.
+
+## Development
+
+### Running Tests
+
+```bash
+# Install dependencies with uv
+uv sync
+
+# Run all tests
+uv run tests
+
+# Or use pytest directly
+uv run pytest tests/ -v
+```
+
+All tests are located in the `tests/` directory and cover:
+- Basic LLM functionality
+- Streaming (sync and async)
+- Chat completions
+- Message format conversion
+- Authentication handling
+
+### Project Structure
+
+```
+llama-index-llms-github-copilot/
+├── llama_index/
+│   └── llms/
+│       └── github_copilot/
+│           ├── __init__.py
+│           ├── base.py           # Main GithubCopilot LLM class
+│           ├── auth.py           # Authentication and token management
+│           └── utils.py          # Utility functions
+├── tests/                        # Test suite
+├── examples/                     # Usage examples
+├── setup_copilot_auth.py        # Authentication setup script
+├── list_copilot_models.py       # List available models
+└── README.md
+```
+
+## Configuration
+
+### Custom GitHub Enterprise URL
+
+```python
+from llama_index.llms.github_copilot import GithubCopilot
+
+llm = GithubCopilot(
+    model="gpt-4",
     base_url="https://your-company.ghe.com",
-    token_cache_file=".custom_token_cache.json",
-    timeout=120.0,
+)
+```
+
+### Custom Token Cache
+
+```python
+from llama_index.llms.github_copilot import GithubCopilot
+
+llm = GithubCopilot(
+    model="gpt-4",
+    token_cache_file=".my_copilot_cache.json",
 )
 ```
 
 ## Available Models
 
-The integration supports all models available through GitHub Copilot:
-- `gpt-4`
-- `gpt-4-turbo`
-- `gpt-3.5-turbo`
-- `claude-3.5-sonnet`
-- And more...
+Common models include:
+- `gpt-4`, `gpt-4o`, `gpt-4o-mini`
+- `gpt-5`, `gpt-5-mini`
+- `claude-sonnet-4`, `claude-sonnet-4.5`
+- `gemini-2.5-pro`
 
-Check with your GitHub Enterprise administrator for available models.
-
-## Advanced Features
-
-### Reasoning Token Support
-
-For advanced reasoning models (Claude 4.5, o1, o3), the integration captures reasoning tokens:
-
-```python
-response = llm.complete("Solve this complex problem...")
-if hasattr(response, 'raw') and 'reasoning' in response.raw:
-    print("Reasoning:", response.raw['reasoning'])
-```
-
-### Automatic Token Refresh
-
-Tokens are automatically refreshed when expired (401 errors). The integration handles this transparently.
-
-### Custom Retry Configuration
-
-```python
-llm = GithubCopilot(
-    model="gpt-4",
-    max_retries=3,  # Number of retries on token expiration
-)
-```
-
-## CLI Commands
-
-```bash
-# Setup authentication
-python -m llama_index.llms.github_copilot setup
-
-# Check token status
-python -m llama_index.llms.github_copilot status
-
-# Logout (clear tokens)
-python -m llama_index.llms.github_copilot logout
-```
-
-## Architecture
-
-This integration follows the same architecture as `langchain-github-copilot`:
-
-1. **OAuth Token** (long-lived): Stored in environment variable or `.env` file
-2. **Copilot API Token** (short-lived): Cached in `.copilot_token_cache.json`, auto-refreshed
-
-The integration uses OAuth Device Flow (not Personal Access Tokens) for authentication.
-
-## Troubleshooting
-
-### "No authentication tokens found"
-
-Run the setup command first:
-```bash
-python -m llama_index.llms.github_copilot setup
-```
-
-Or set the environment variable:
-```bash
-export GITHUB_COPILOT_TOKEN=gho_xxxxxxxxxxxx
-```
-
-### "ModuleNotFoundError: llama_index.core"
-
-Make sure `llama-index-core` is installed:
-```bash
-pip install llama-index-core
-```
-
-### Token expired (401 error)
-
-The integration automatically refreshes expired tokens. If you continue to get 401 errors:
-```bash
-python -m llama_index.llms.github_copilot logout
-python -m llama_index.llms.github_copilot setup
-```
-
-### Streaming not working
-
-Make sure you're using the latest version. Streaming requires the context managers to be properly handled in the generator functions.
-
-## Examples
-
-See the `examples/` directory for more comprehensive examples:
-- `basic_usage.py` - Basic completion, chat, and streaming
-- `async_usage.py` - Async operations and parallel requests
-- `rag_example.py` - RAG pipeline integration
+Run `python list_copilot_models.py` to see the complete list with capabilities.
 
 ## License
 
-MIT
+See LICENSE file.
