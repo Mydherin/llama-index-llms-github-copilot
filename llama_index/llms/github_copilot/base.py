@@ -3,6 +3,7 @@ GitHub Copilot LLM integration for LlamaIndex.
 """
 
 import json
+from json.decoder import JSONDecodeError
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -27,6 +28,7 @@ from llama_index.core.base.llms.types import (
     CompletionResponseGen,
     LLMMetadata,
     MessageRole,
+    ToolCallBlock,
 )
 from llama_index.core.bridge.pydantic import Field, PrivateAttr
 from llama_index.core.callbacks import CallbackManager
@@ -36,6 +38,8 @@ from llama_index.core.llms.callbacks import (
     llm_completion_callback,
 )
 from llama_index.core.llms.function_calling import FunctionCallingLLM
+from llama_index.core.llms.llm import ToolSelection
+from llama_index.core.llms.utils import parse_partial_json
 from llama_index.core.base.llms.generic_utils import (
     chat_to_completion_decorator,
     stream_chat_to_completion_decorator,
@@ -46,6 +50,7 @@ from llama_index.core.types import BaseOutputParser, PydanticProgramMode
 
 from llama_index.llms.github_copilot.auth import AuthenticationError, CopilotAuth
 from llama_index.llms.github_copilot.utils import (
+    force_single_tool_call,
     from_copilot_message,
     get_additional_kwargs,
     get_model_context_size,
@@ -339,12 +344,36 @@ class GithubCopilot(FunctionCallingLLM):
         # Extract additional kwargs (reasoning tokens, etc.)
         additional_kwargs = get_additional_kwargs(message_data)
 
+        # Parse tool calls from response and add to message blocks
+        blocks = []
+        if content:
+            from llama_index.core.base.llms.types import TextBlock
+            blocks.append(TextBlock(text=content))
+        
+        # Handle tool calls
+        if "tool_calls" in message_data:
+            tool_calls = message_data["tool_calls"]
+            for tool_call in tool_calls:
+                if isinstance(tool_call, dict):
+                    function_data = tool_call.get("function", {})
+                    blocks.append(
+                        ToolCallBlock(
+                            tool_call_id=tool_call.get("id", ""),
+                            tool_name=function_data.get("name", ""),
+                            tool_kwargs=function_data.get("arguments", "{}"),
+                        )
+                    )
+
         # Build response
         llama_message = ChatMessage(
             role=MessageRole.ASSISTANT,
             content=content,
             additional_kwargs=additional_kwargs,
         )
+        
+        # Set blocks if we have any
+        if blocks:
+            llama_message.blocks = blocks
 
         return ChatResponse(
             message=llama_message,
@@ -384,6 +413,8 @@ class GithubCopilot(FunctionCallingLLM):
                             )
 
                         text = ""
+                        tool_calls_accumulator = {}  # Track tool calls by index
+                        
                         for line in response.iter_lines():
                             if line.startswith("data: "):
                                 data_str = line[6:]
@@ -398,19 +429,70 @@ class GithubCopilot(FunctionCallingLLM):
                                     reasoning = delta.get("reasoning") or delta.get(
                                         "thought", ""
                                     )
+                                    
+                                    # Handle tool calls in delta
+                                    delta_tool_calls = delta.get("tool_calls", [])
 
-                                    if content or reasoning:
+                                    if content or reasoning or delta_tool_calls:
                                         text += content
                                         additional_kwargs = {}
                                         if reasoning:
                                             additional_kwargs["reasoning"] = reasoning
+                                        
+                                        # Accumulate tool calls
+                                        for tool_call_delta in delta_tool_calls:
+                                            idx = tool_call_delta.get("index", 0)
+                                            if idx not in tool_calls_accumulator:
+                                                tool_calls_accumulator[idx] = {
+                                                    "id": "",
+                                                    "type": "function",
+                                                    "function": {"name": "", "arguments": ""}
+                                                }
+                                            
+                                            # Update tool call data
+                                            if "id" in tool_call_delta:
+                                                tool_calls_accumulator[idx]["id"] = tool_call_delta["id"]
+                                            if "type" in tool_call_delta:
+                                                tool_calls_accumulator[idx]["type"] = tool_call_delta["type"]
+                                            if "function" in tool_call_delta:
+                                                func_delta = tool_call_delta["function"]
+                                                if "name" in func_delta:
+                                                    tool_calls_accumulator[idx]["function"]["name"] += func_delta["name"]
+                                                if "arguments" in func_delta:
+                                                    tool_calls_accumulator[idx]["function"]["arguments"] += func_delta["arguments"]
+                                        
+                                        # Build blocks for current state
+                                        blocks = []
+                                        if text:
+                                            from llama_index.core.base.llms.types import TextBlock
+                                            blocks.append(TextBlock(text=text))
+                                        
+                                        # Add accumulated tool calls to blocks
+                                        for tool_call in tool_calls_accumulator.values():
+                                            if tool_call["function"]["name"]:  # Only add if we have a name
+                                                blocks.append(
+                                                    ToolCallBlock(
+                                                        tool_call_id=tool_call["id"],
+                                                        tool_name=tool_call["function"]["name"],
+                                                        tool_kwargs=tool_call["function"]["arguments"],
+                                                    )
+                                                )
+                                        
+                                        # Store tool calls in additional_kwargs for backward compatibility
+                                        if tool_calls_accumulator:
+                                            additional_kwargs["tool_calls"] = list(tool_calls_accumulator.values())
+                                        
+                                        message = ChatMessage(
+                                            role=MessageRole.ASSISTANT,
+                                            content=text,
+                                            additional_kwargs=additional_kwargs,
+                                        )
+                                        
+                                        if blocks:
+                                            message.blocks = blocks
 
                                         yield ChatResponse(
-                                            message=ChatMessage(
-                                                role=MessageRole.ASSISTANT,
-                                                content=text,
-                                                additional_kwargs=additional_kwargs,
-                                            ),
+                                            message=message,
                                             delta=content,
                                             raw=data,
                                         )
@@ -498,11 +580,35 @@ class GithubCopilot(FunctionCallingLLM):
         # Extract additional kwargs
         additional_kwargs = get_additional_kwargs(message_data)
 
+        # Parse tool calls from response and add to message blocks
+        blocks = []
+        if content:
+            from llama_index.core.base.llms.types import TextBlock
+            blocks.append(TextBlock(text=content))
+        
+        # Handle tool calls
+        if "tool_calls" in message_data:
+            tool_calls = message_data["tool_calls"]
+            for tool_call in tool_calls:
+                if isinstance(tool_call, dict):
+                    function_data = tool_call.get("function", {})
+                    blocks.append(
+                        ToolCallBlock(
+                            tool_call_id=tool_call.get("id", ""),
+                            tool_name=function_data.get("name", ""),
+                            tool_kwargs=function_data.get("arguments", "{}"),
+                        )
+                    )
+
         llama_message = ChatMessage(
             role=MessageRole.ASSISTANT,
             content=content,
             additional_kwargs=additional_kwargs,
         )
+        
+        # Set blocks if we have any
+        if blocks:
+            llama_message.blocks = blocks
 
         return ChatResponse(
             message=llama_message,
@@ -541,7 +647,9 @@ class GithubCopilot(FunctionCallingLLM):
                             )
 
                         text = ""
+                        tool_calls_accumulator = {}  # Track tool calls by index
                         done = False
+                        
                         async for line in response.aiter_lines():
                             if done:
                                 continue
@@ -560,19 +668,70 @@ class GithubCopilot(FunctionCallingLLM):
                                     reasoning = delta.get("reasoning") or delta.get(
                                         "thought", ""
                                     )
+                                    
+                                    # Handle tool calls in delta
+                                    delta_tool_calls = delta.get("tool_calls", [])
 
-                                    if content or reasoning:
+                                    if content or reasoning or delta_tool_calls:
                                         text += content
                                         additional_kwargs = {}
                                         if reasoning:
                                             additional_kwargs["reasoning"] = reasoning
+                                        
+                                        # Accumulate tool calls
+                                        for tool_call_delta in delta_tool_calls:
+                                            idx = tool_call_delta.get("index", 0)
+                                            if idx not in tool_calls_accumulator:
+                                                tool_calls_accumulator[idx] = {
+                                                    "id": "",
+                                                    "type": "function",
+                                                    "function": {"name": "", "arguments": ""}
+                                                }
+                                            
+                                            # Update tool call data
+                                            if "id" in tool_call_delta:
+                                                tool_calls_accumulator[idx]["id"] = tool_call_delta["id"]
+                                            if "type" in tool_call_delta:
+                                                tool_calls_accumulator[idx]["type"] = tool_call_delta["type"]
+                                            if "function" in tool_call_delta:
+                                                func_delta = tool_call_delta["function"]
+                                                if "name" in func_delta:
+                                                    tool_calls_accumulator[idx]["function"]["name"] += func_delta["name"]
+                                                if "arguments" in func_delta:
+                                                    tool_calls_accumulator[idx]["function"]["arguments"] += func_delta["arguments"]
+                                        
+                                        # Build blocks for current state
+                                        blocks = []
+                                        if text:
+                                            from llama_index.core.base.llms.types import TextBlock
+                                            blocks.append(TextBlock(text=text))
+                                        
+                                        # Add accumulated tool calls to blocks
+                                        for tool_call in tool_calls_accumulator.values():
+                                            if tool_call["function"]["name"]:  # Only add if we have a name
+                                                blocks.append(
+                                                    ToolCallBlock(
+                                                        tool_call_id=tool_call["id"],
+                                                        tool_name=tool_call["function"]["name"],
+                                                        tool_kwargs=tool_call["function"]["arguments"],
+                                                    )
+                                                )
+                                        
+                                        # Store tool calls in additional_kwargs for backward compatibility
+                                        if tool_calls_accumulator:
+                                            additional_kwargs["tool_calls"] = list(tool_calls_accumulator.values())
+                                        
+                                        message = ChatMessage(
+                                            role=MessageRole.ASSISTANT,
+                                            content=text,
+                                            additional_kwargs=additional_kwargs,
+                                        )
+                                        
+                                        if blocks:
+                                            message.blocks = blocks
 
                                         yield ChatResponse(
-                                            message=ChatMessage(
-                                                role=MessageRole.ASSISTANT,
-                                                content=text,
-                                                additional_kwargs=additional_kwargs,
-                                            ),
+                                            message=message,
                                             delta=content,
                                             raw=data,
                                         )
@@ -631,3 +790,142 @@ class GithubCopilot(FunctionCallingLLM):
             "tool_choice": resolved_tool_choice,
             **kwargs,
         }
+
+    def _validate_chat_with_tools_response(
+        self,
+        response: ChatResponse,
+        tools: Sequence["BaseTool"],
+        allow_parallel_tool_calls: bool = False,
+        **kwargs: Any,
+    ) -> ChatResponse:
+        """
+        Validate the response from chat_with_tools.
+        
+        Args:
+            response: ChatResponse to validate
+            tools: Sequence of available tools
+            allow_parallel_tool_calls: Whether to allow multiple tool calls
+            
+        Returns:
+            Validated ChatResponse
+        """
+        if not allow_parallel_tool_calls:
+            force_single_tool_call(response)
+        return response
+
+    def get_tool_calls_from_response(
+        self,
+        response: ChatResponse,
+        error_on_no_tool_call: bool = True,
+        **kwargs: Any,
+    ) -> List[ToolSelection]:
+        """
+        Extract tool calls from a chat response.
+        
+        Args:
+            response: ChatResponse containing potential tool calls
+            error_on_no_tool_call: Whether to raise error if no tool calls found
+            
+        Returns:
+            List of ToolSelection objects
+            
+        Raises:
+            ValueError: If no tool calls found and error_on_no_tool_call is True
+        """
+        # First check for tool calls in message blocks (modern format)
+        tool_call_blocks = [
+            block
+            for block in response.message.blocks
+            if isinstance(block, ToolCallBlock)
+        ]
+        
+        if tool_call_blocks:
+            if len(tool_call_blocks) < 1:
+                if error_on_no_tool_call:
+                    raise ValueError(
+                        f"Expected at least one tool call, but got {len(tool_call_blocks)} tool calls."
+                    )
+                else:
+                    return []
+
+            tool_selections = []
+            for tool_call in tool_call_blocks:
+                # Handle both complete and partial JSONs
+                try:
+                    if isinstance(tool_call.tool_kwargs, str):
+                        argument_dict = parse_partial_json(tool_call.tool_kwargs)
+                    else:
+                        argument_dict = tool_call.tool_kwargs
+                except (ValueError, TypeError, JSONDecodeError):
+                    argument_dict = {}
+
+                tool_selections.append(
+                    ToolSelection(
+                        tool_id=tool_call.tool_call_id or "",
+                        tool_name=tool_call.tool_name,
+                        tool_kwargs=argument_dict,
+                    )
+                )
+
+            return tool_selections
+        
+        # Fallback to additional_kwargs for backward compatibility
+        tool_calls = response.message.additional_kwargs.get("tool_calls", [])
+
+        if len(tool_calls) < 1:
+            if error_on_no_tool_call:
+                raise ValueError(
+                    f"Expected at least one tool call, but got {len(tool_calls)} tool calls."
+                )
+            else:
+                return []
+
+        tool_selections = []
+        for tool_call in tool_calls:
+            # Handle dict format (OpenAI-style)
+            if isinstance(tool_call, dict):
+                tool_type = tool_call.get("type", "function")
+                if tool_type != "function":
+                    raise ValueError(f"Invalid tool type: {tool_type}. Only 'function' is supported.")
+                
+                function_data = tool_call.get("function", {})
+                tool_id = tool_call.get("id", "")
+                tool_name = function_data.get("name", "")
+                arguments = function_data.get("arguments", "{}")
+                
+                # Parse arguments
+                try:
+                    if isinstance(arguments, str):
+                        argument_dict = parse_partial_json(arguments)
+                    else:
+                        argument_dict = arguments
+                except (ValueError, TypeError, JSONDecodeError):
+                    argument_dict = {}
+                
+                tool_selections.append(
+                    ToolSelection(
+                        tool_id=tool_id,
+                        tool_name=tool_name,
+                        tool_kwargs=argument_dict,
+                    )
+                )
+            # Handle object format (if the API returns structured objects)
+            elif hasattr(tool_call, "type"):
+                if tool_call.type != "function":
+                    raise ValueError(f"Invalid tool type: {tool_call.type}. Only 'function' is supported.")
+                
+                # Parse arguments
+                try:
+                    argument_dict = parse_partial_json(tool_call.function.arguments)
+                except (ValueError, TypeError, JSONDecodeError):
+                    argument_dict = {}
+
+                tool_selections.append(
+                    ToolSelection(
+                        tool_id=tool_call.id,
+                        tool_name=tool_call.function.name,
+                        tool_kwargs=argument_dict,
+                    )
+                )
+
+        return tool_selections

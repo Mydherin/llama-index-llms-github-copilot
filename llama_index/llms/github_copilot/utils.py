@@ -327,3 +327,43 @@ def get_additional_kwargs(
         additional_kwargs["function_call"] = response_dict["function_call"]
 
     return additional_kwargs
+
+
+def force_single_tool_call(response: Any) -> None:
+    """
+    Enforce that response contains at most one tool call.
+    
+    Modifies response in place to keep only the first tool call if multiple exist.
+    
+    Args:
+        response: ChatResponse object to validate
+    """
+    from llama_index.core.base.llms.types import ChatResponse, ToolCallBlock
+    
+    if not isinstance(response, ChatResponse):
+        return
+    
+    # Check blocks for tool calls
+    tool_call_blocks = [
+        block for block in response.message.blocks
+        if isinstance(block, ToolCallBlock)
+    ]
+    
+    if len(tool_call_blocks) > 1:
+        # Keep only the first tool call block
+        new_blocks = []
+        tool_call_seen = False
+        for block in response.message.blocks:
+            if isinstance(block, ToolCallBlock):
+                if not tool_call_seen:
+                    new_blocks.append(block)
+                    tool_call_seen = True
+            else:
+                new_blocks.append(block)
+        response.message.blocks = new_blocks
+    
+    # Also check additional_kwargs for backward compatibility
+    if "tool_calls" in response.message.additional_kwargs:
+        tool_calls = response.message.additional_kwargs["tool_calls"]
+        if isinstance(tool_calls, list) and len(tool_calls) > 1:
+            response.message.additional_kwargs["tool_calls"] = [tool_calls[0]]
