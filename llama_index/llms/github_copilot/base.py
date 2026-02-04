@@ -3,6 +3,7 @@ GitHub Copilot LLM integration for LlamaIndex.
 """
 
 import json
+import logging
 from json.decoder import JSONDecodeError
 from typing import (
     TYPE_CHECKING,
@@ -62,6 +63,8 @@ from llama_index.llms.github_copilot.utils import (
 
 if TYPE_CHECKING:
     from llama_index.core.tools.types import BaseTool
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_COPILOT_MODEL = "gpt-4"
 
@@ -262,11 +265,32 @@ class GithubCopilot(FunctionCallingLLM):
         if max_tokens:
             payload["max_tokens"] = max_tokens
 
-        # Add additional kwargs
-        for key, value in self.additional_kwargs.items():
-            if key not in payload:
-                payload[key] = value
+        # Add tools if present (critical for function calling)
+        if "tools" in kwargs and kwargs["tools"]:
+            payload["tools"] = kwargs["tools"]
+        
+        # Add tool_choice if present (convert "required" to "auto" for GitHub Copilot)
+        if "tool_choice" in kwargs and kwargs["tool_choice"]:
+            tool_choice = kwargs["tool_choice"]
+            # GitHub Copilot API may not support "required", use "auto" instead
+            if tool_choice == "required":
+                tool_choice = "auto"
+            payload["tool_choice"] = tool_choice
 
+        # Parameters that should NOT be sent to GitHub Copilot API
+        excluded_params = {
+            "tools", "tool_choice",  # Already handled above
+            "allow_parallel_tool_calls",  # LlamaIndex internal parameter
+            "tool_required",  # LlamaIndex internal parameter
+            "strict",  # Not supported by GitHub Copilot
+            "parallel_tool_calls"  # May not be supported
+        }
+
+        # Add additional kwargs (excluding handled and unsupported parameters)
+        for key, value in self.additional_kwargs.items():
+            if key not in payload and key not in excluded_params:
+                payload[key] = value
+        
         return payload
 
     @llm_chat_callback()
@@ -425,7 +449,7 @@ class GithubCopilot(FunctionCallingLLM):
 
                                 if "choices" in data and len(data["choices"]) > 0:
                                     delta = data["choices"][0].get("delta", {})
-                                    content = delta.get("content", "")
+                                    content = delta.get("content") or ""
                                     reasoning = delta.get("reasoning") or delta.get(
                                         "thought", ""
                                     )
@@ -642,8 +666,9 @@ class GithubCopilot(FunctionCallingLLM):
 
                         if response.status_code != 200:
                             content = await response.aread()
+                            error_body = content.decode()
                             raise AuthenticationError(
-                                f"API Error ({response.status_code}): {content.decode()}"
+                                f"API Error ({response.status_code}): {error_body}"
                             )
 
                         text = ""
@@ -664,7 +689,7 @@ class GithubCopilot(FunctionCallingLLM):
 
                                 if "choices" in data and len(data["choices"]) > 0:
                                     delta = data["choices"][0].get("delta", {})
-                                    content = delta.get("content", "")
+                                    content = delta.get("content") or ""
                                     reasoning = delta.get("reasoning") or delta.get(
                                         "thought", ""
                                     )
@@ -766,8 +791,21 @@ class GithubCopilot(FunctionCallingLLM):
         Returns:
             Dictionary with messages and tool configuration
         """
-        # Convert tools to OpenAI format
+        # Convert tools to standard function calling format
+        # Note: to_openai_tool() is a LlamaIndex framework method that returns
+        # the standard chat completions API format (used by OpenAI, GitHub Copilot, etc.)
         tool_specs = [tool.metadata.to_openai_tool() for tool in tools]
+        
+        # Normalize tool schemas for GitHub Copilot API
+        for tool_spec in tool_specs:
+            if "function" in tool_spec and "parameters" in tool_spec["function"]:
+                params = tool_spec["function"]["parameters"]
+                # Ensure required field exists (even if empty)
+                if "required" not in params:
+                    params["required"] = []
+                # Ensure additionalProperties is set to false for strict schema validation
+                if "additionalProperties" not in params:
+                    params["additionalProperties"] = False
 
         if isinstance(user_msg, str):
             user_msg = ChatMessage(role=MessageRole.USER, content=user_msg)
@@ -866,7 +904,7 @@ class GithubCopilot(FunctionCallingLLM):
                         tool_kwargs=argument_dict,
                     )
                 )
-
+            
             return tool_selections
         
         # Fallback to additional_kwargs for backward compatibility
@@ -882,7 +920,7 @@ class GithubCopilot(FunctionCallingLLM):
 
         tool_selections = []
         for tool_call in tool_calls:
-            # Handle dict format (OpenAI-style)
+            # Handle dict format (chat completions API style)
             if isinstance(tool_call, dict):
                 tool_type = tool_call.get("type", "function")
                 if tool_type != "function":

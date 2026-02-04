@@ -99,7 +99,7 @@ def to_copilot_message_dicts(messages: Sequence[ChatMessage]) -> List[Dict[str, 
         messages: Sequence of ChatMessage objects
 
     Returns:
-        List of message dictionaries in OpenAI format
+        List of message dictionaries in chat completions format
     """
     message_dicts = []
 
@@ -186,6 +186,9 @@ def to_copilot_message_dicts(messages: Sequence[ChatMessage]) -> List[Dict[str, 
                 message_dict["function_call"] = message.additional_kwargs["function_call"]
             if "name" in message.additional_kwargs:
                 message_dict["name"] = message.additional_kwargs["name"]
+            # Handle tool_call_id for tool response messages (CRITICAL for chat completions API)
+            if "tool_call_id" in message.additional_kwargs and role_str == "tool":
+                message_dict["tool_call_id"] = message.additional_kwargs["tool_call_id"]
 
         message_dicts.append(message_dict)
 
